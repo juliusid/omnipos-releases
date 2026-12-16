@@ -1,0 +1,95 @@
+# Builds the OmniPOS desktop app from the private source repo and publishes the installers here.
+# Push a tag (v1.0.0, v1.0.1, ...) to this repo; the same tag must exist on juliusid/mnipos-pos.
+# Needs the secret POS_SOURCE_TOKEN: a fine-grained token with Contents: read-only on mnipos-pos.
+name: Build desktop POS
+
+on:
+  push:
+    tags: ['v*']
+
+env:
+  FLUTTER_VERSION: '3.47.2'
+  API_BASE_URL: https://omnipos-server.onrender.com/api
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: juliusid/mnipos-pos
+          ref: ${{ github.ref_name }}
+          token: ${{ secrets.POS_SOURCE_TOKEN }}
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release --dart-define=API_BASE_URL=${{ env.API_BASE_URL }}
+      - name: Bundle the Visual C++ runtime (so it runs on PCs without it)
+        shell: pwsh
+        run: |
+          $dest = "build\windows\x64\runner\Release"
+          foreach ($dll in "msvcp140.dll","vcruntime140.dll","vcruntime140_1.dll") {
+            Copy-Item "$env:WINDIR\System32\$dll" $dest
+          }
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $version = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" windows\installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/OmniPOS-Setup.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: juliusid/mnipos-pos
+          ref: ${{ github.ref_name }}
+          token: ${{ secrets.POS_SOURCE_TOKEN }}
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - run: flutter build macos --release --dart-define=API_BASE_URL=${{ env.API_BASE_URL }}
+      - name: Build disk image
+        run: |
+          mkdir -p dist dmg
+          cp -R build/macos/Build/Products/Release/OmniPOS.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname OmniPOS -srcfolder dmg -ov -format UDZO dist/OmniPOS-macOS.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/OmniPOS-macOS.dmg
+
+  release:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: OmniPOS ${{ github.ref_name }}
+          body: |
+            Desktop POS for OmniPOS.
+            - Windows 10/11 (64-bit): OmniPOS-Setup.exe
+            - macOS 11 or newer: OmniPOS-macOS.dmg
+            Sign in with the same email and password as the web dashboard.
+          files: |
+            dist/OmniPOS-Setup.exe
+            dist/OmniPOS-macOS.dmg
